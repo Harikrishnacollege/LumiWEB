@@ -23,6 +23,9 @@ const PLAN_NAMES = {
   webinar: "Webinar Ticket",
 };
 
+const WEBINAR_CONFIRMATION_TEXT =
+  "Hi {{name}}, your spot is reserved for the LumiNest fertility webinar. We will share the webinar details and reminder here on WhatsApp. - Nithin's Homeopathy";
+
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -53,6 +56,101 @@ function getRazorpayClient() {
     key_id: keyId,
     key_secret: keySecret,
   });
+}
+
+function normalizeWhatsAppNumber(phone) {
+  const digits = String(phone || "").replace(/\D/g, "");
+
+  if (!digits) return "";
+  if (digits.length === 10) return `91${digits}`;
+  return digits;
+}
+
+function renderMessage(template, values) {
+  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key) => values[key] || "");
+}
+
+function getWhatsAppConfig() {
+  return {
+    accessToken: process.env.WHATSAPP_ACCESS_TOKEN,
+    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
+    apiVersion: process.env.WHATSAPP_API_VERSION || "v20.0",
+    templateName: process.env.WHATSAPP_TEMPLATE_NAME,
+    templateLanguage: process.env.WHATSAPP_TEMPLATE_LANGUAGE || "en_US",
+  };
+}
+
+async function sendWhatsAppConfirmation(registration) {
+  const config = getWhatsAppConfig();
+  const to = normalizeWhatsAppNumber(registration.phone);
+
+  if (!to) {
+    return { sent: false, skipped: true, reason: "missing_phone" };
+  }
+
+  if (!config.accessToken || !config.phoneNumberId) {
+    return { sent: false, skipped: true, reason: "missing_whatsapp_env" };
+  }
+
+  const url = `https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`;
+  const firstName = String(registration.name || "there").trim().split(/\s+/)[0] || "there";
+  const bodyText = renderMessage(process.env.WHATSAPP_WEBINAR_MESSAGE || WEBINAR_CONFIRMATION_TEXT, {
+    name: firstName,
+    fullName: registration.name || "",
+  });
+
+  const payload = config.templateName
+    ? {
+        messaging_product: "whatsapp",
+        to,
+        type: "template",
+        template: {
+          name: config.templateName,
+          language: { code: config.templateLanguage },
+          components: [
+            {
+              type: "body",
+              parameters: [{ type: "text", text: firstName }],
+            },
+          ],
+        },
+      }
+    : {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to,
+        type: "text",
+        text: {
+          preview_url: false,
+          body: bodyText,
+        },
+      };
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${config.accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const result = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    console.error("[WhatsApp send failed]", result);
+    return {
+      sent: false,
+      skipped: false,
+      status: response.status,
+      error: result.error?.message || "WhatsApp API request failed.",
+    };
+  }
+
+  return {
+    sent: true,
+    messageId: result.messages?.[0]?.id,
+  };
 }
 
 app.get("/api/firebase-config", (req, res) => {
@@ -158,11 +256,15 @@ app.post("/send-invoice", (req, res) => {
   });
 });
 
-app.post("/api/webinar-register", (req, res) => {
+app.post("/api/webinar-register", async (req, res) => {
   console.log("[Webinar registration]", req.body);
+
+  const whatsapp = await sendWhatsAppConfirmation(req.body);
+
   res.json({
     ok: true,
     message: "Webinar registration captured.",
+    whatsapp,
   });
 });
 

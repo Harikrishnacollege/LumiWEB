@@ -648,14 +648,17 @@ window._gaEnabled = true;
             body: JSON.stringify(data),
           });
           if (!res.ok) throw new Error("Registration failed");
+          var result = await res.json();
           trackWebinarRegistration(data);
           tPx("Lead", { content_name: "Webinar Registration" });
           updateCounters("webinar_reg");
-          alert(
-            "✅ Registration successful!\n\nYou will receive a WhatsApp confirmation within 5 minutes.\n\nSee you at the webinar, " +
-              data.name +
-              "! 🌸",
-          );
+          var whatsappNote = "You will receive a WhatsApp confirmation within 5 minutes.";
+          if (result.whatsapp && result.whatsapp.skipped) {
+            whatsappNote = "WhatsApp confirmation is not configured yet, but your registration is saved.";
+          } else if (result.whatsapp && !result.whatsapp.sent) {
+            whatsappNote = "Your registration is saved, but WhatsApp confirmation could not be sent right now.";
+          }
+          alert("✅ Registration successful!\n\n" + whatsappNote + "\n\nSee you at the webinar, " + data.name + "! 🌸");
           e.target.reset();
         } catch (err) {
           console.error(err);
